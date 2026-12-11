@@ -1,0 +1,21 @@
+# Tool Capability Matrix — The Converted (v1.0)
+
+**Last Updated:** 2026-12-06  
+**Scope:** All 14 Initial Release Tools  
+
+| # | Tool ID & Name | Accepted Input(s) | Output Format | Primary Python Library (License) | External System Dependency | OCR Requirement | Complexity | Key Expected Limitations | Impl. Priority |
+| :-: | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `pdf-to-word` **PDF to Word** | `.pdf` | `.docx` | `pdfplumber` (MIT), `python-docx` (MIT), `pypdfium2` (Apache-2.0) *(or `pdf2docx` only w/ Artifex license)* | `onnxruntime` (for RapidOCR) | **Auto / Optional** (`RapidOCR` Apache-2.0, ≤30p) | **High** | Multi-column layouts, overlapping graphics, footnotes may shift; handwriting unsupported. | P0 (Wave 2) |
+| 2 | `word-to-pdf` **Word to PDF** | `.docx`, `.doc` | `.pdf` | `unoserver` / subprocess wrapper + `pikepdf` (MPL-2.0) | **LibreOffice Headless** + metric open fonts | None | **Medium** | Proprietary MS fonts substitute to Carlito/Caladea; macros ignored. | P0 (Wave 1) |
+| 3 | `pdf-to-ppt` **PDF to PowerPoint** | `.pdf` | `.pptx` | `pdfplumber` (MIT), `pypdfium2` (Apache-2.0), `python-pptx` (MIT) | None | None (raster slide mode available) | **High** | Complex vector diagrams/SmartArt become raster or flat text boxes; animations unavailable. | P0 (Wave 2) |
+| 4 | `ppt-to-pdf` **PowerPoint to PDF** | `.pptx`, `.ppt` | `.pdf` | `unoserver` / subprocess wrapper + `pikepdf` (MPL-2.0) | **LibreOffice Headless** + open fonts | None | **Medium** | Slide transitions, animations, and embedded video/audio flatten to static pages. | P0 (Wave 2) |
+| 5 | `word-to-ppt` **Word to PowerPoint** | `.docx` | `.pptx` | `python-docx` (MIT), `python-pptx` (MIT), `Pillow` (HPND) | None | None | **Medium** | Relies on Heading 1/2 structure; unstructured docs split heuristically into basic text slides. | P0 (Wave 2) |
+| 6 | `ppt-to-word` **PowerPoint to Word** | `.pptx` | `.docx` | `python-pptx` (MIT), `python-docx` (MIT), `Pillow` (HPND) | LibreOffice (only if slide thumbnail option enabled) | None | **Medium** | Grouped vector shapes/SmartArt text order may differ from visual layout. | P0 (Wave 2) |
+| 7 | `image-to-pdf` **Image to PDF** | `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic` (1–30) | `.pdf` | `img2pdf` (LGPL-3.0), `Pillow` (HPND), `pillow-heif` | `libheif` (via wheel) | None | **Low–Med** | Large 48MP photos increase output PDF size; PNG alpha flattened to white background. | P0 (Wave 1) |
+| 8 | `pdf-to-image` **PDF to Image** | `.pdf` | `.png`, `.jpg`, or `.zip` | `pypdfium2` (Apache-2.0/BSD), `Pillow` (HPND) | None | None | **Low** | High-DPI oversized poster pages clamped at 4096px longest edge to prevent OOM. | P0 (Wave 1) |
+| 9 | `excel-to-pdf` **Excel to PDF** | `.xlsx`, `.xls`, `.csv` | `.pdf` | `openpyxl` (MIT), `pandas` (BSD), `unoserver` | **LibreOffice Headless** | None | **Medium** | Very wide sheets (30+ cols) shrink when fit-to-page is enabled; external links not live. | P0 (Wave 2) |
+| 10 | `pdf-to-excel` **PDF to Excel** | `.pdf` | `.xlsx` | `pdfplumber` (MIT), `openpyxl` (MIT), `pandas` (BSD), `pypdfium2` | `onnxruntime` (for RapidOCR) | **Auto / Optional** (`RapidOCR` Apache-2.0, ≤30p) | **High** | Borderless/merged/skewed tables may misalign cells; fails cleanly if no tables found. | P0 (Wave 2) |
+| 11 | `split-pdf` **Split PDF** | `.pdf` | `.pdf` or `.zip` | `pikepdf` (MPL-2.0) | `libqpdf` (in wheel) | None | **Low** | Cross-document links pointing to excluded pages are stripped cleanly. | P0 (Wave 1) |
+| 12 | `merge-pdf` **Merge PDF** | `.pdf` (2–20 files) | `.pdf` | `pikepdf` (MPL-2.0) | `libqpdf` (in wheel) | None | **Low** | Encrypted inputs unsupported in v1.0; conflicting AcroForm field names may flatten. | P0 (Wave 1) |
+| 13 | `compress-pdf` **Compress PDF** | `.pdf` | `.pdf` | `pikepdf` (MPL-2.0), `Pillow` (HPND) *(or Ghostscript only w/ Artifex license)* | `libqpdf` (in wheel) | None | **Medium** | Pure text PDFs shrink minimally (5–15%); `Maximum` preset adds JPEG artifacts to scanned text. | P0 (Wave 1) |
+| 14 | `protect-pdf` **Protect PDF** | `.pdf` | `.pdf` | `pikepdf` (MPL-2.0 / QPDF AES-256) | `libqpdf` (in wheel) | None | **Low** | Already-encrypted inputs rejected; forgotten passwords cannot be recovered (never stored). | P0 (Wave 1) |

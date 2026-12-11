@@ -1,0 +1,137 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "15m"
+    max-file: "5"
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - convera_redis_prod_data:/data
+    networks:
+      - convera_prod_net
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nest-backend:
+    image: ghcr.io/${GHCR_OWNER}/convera-nest-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${NEST_BIND_HOST:-0.0.0.0}:${NEST_PORT:-3023}:3023"
+    environment:
+      NODE_ENV: production
+      PORT: "3023"
+      API_PREFIX: ${API_PREFIX:-api/v1}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      THROTTLE_STORAGE: ${THROTTLE_STORAGE:-redis}
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379
+      DEVICE_SECRET_ENCRYPTION_KEY: ${DEVICE_SECRET_ENCRYPTION_KEY}
+      DEVICE_HMAC_WINDOW_SECONDS: ${DEVICE_HMAC_WINDOW_SECONDS:-300}
+      JOB_PAYLOAD_ENCRYPTION_KEY: ${JOB_PAYLOAD_ENCRYPTION_KEY}
+      MAX_FILE_SIZE_BYTES: ${MAX_FILE_SIZE_BYTES:-10485760}
+      FILE_RETENTION_HOURS: ${FILE_RETENTION_HOURS:-24}
+      SIGNED_DOWNLOAD_TTL_SECONDS: ${SIGNED_DOWNLOAD_TTL_SECONDS:-900}
+      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_SSL: ${DATABASE_SSL:-true}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET}
+      CLOUDINARY_ROOT_FOLDER: ${CLOUDINARY_ROOT_FOLDER:-convera/prod}
+    networks:
+      - convera_prod_net
+    logging: *default-logging
+
+  worker-fast:
+    image: ghcr.io/${GHCR_OWNER}/convera-python-engine:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1600m
+    ports:
+      - "${PYTHON_BIND_HOST:-127.0.0.1}:${PYTHON_PORT:-8087}:8087"
+    environment:
+      ENV: production
+      REDIS_URL: redis://redis:6379
+      WORKER_QUEUE_NAME: convert-fast
+      WORKER_CONCURRENCY: ${WORKER_FAST_CONCURRENCY:-4}
+      HEALTH_HOST: 0.0.0.0
+      HEALTH_PORT: "8087"
+      TEMP_WORK_DIR: /tmp/convera-jobs
+      MAX_JOB_TIMEOUT_SECONDS: ${MAX_JOB_TIMEOUT_SECONDS:-180}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET}
+      CLOUDINARY_ROOT_FOLDER: ${CLOUDINARY_ROOT_FOLDER:-convera/prod}
+      JOB_PAYLOAD_ENCRYPTION_KEY: ${JOB_PAYLOAD_ENCRYPTION_KEY}
+    networks:
+      - convera_prod_net
+    logging: *default-logging
+
+  worker-office:
+    image: ghcr.io/${GHCR_OWNER}/convera-python-engine:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1800m
+    environment:
+      ENV: production
+      REDIS_URL: redis://redis:6379
+      WORKER_QUEUE_NAME: convert-office
+      WORKER_CONCURRENCY: ${WORKER_OFFICE_CONCURRENCY:-2}
+      HEALTH_HOST: 0.0.0.0
+      HEALTH_PORT: "8087"
+      TEMP_WORK_DIR: /tmp/convera-jobs
+      MAX_JOB_TIMEOUT_SECONDS: ${MAX_JOB_TIMEOUT_SECONDS:-180}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET}
+      CLOUDINARY_ROOT_FOLDER: ${CLOUDINARY_ROOT_FOLDER:-convera/prod}
+      JOB_PAYLOAD_ENCRYPTION_KEY: ${JOB_PAYLOAD_ENCRYPTION_KEY}
+    networks:
+      - convera_prod_net
+    logging: *default-logging
+
+  worker-heavy:
+    image: ghcr.io/${GHCR_OWNER}/convera-python-engine:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1800m
+    environment:
+      ENV: production
+      REDIS_URL: redis://redis:6379
+      WORKER_QUEUE_NAME: convert-heavy
+      WORKER_CONCURRENCY: ${WORKER_HEAVY_CONCURRENCY:-2}
+      HEALTH_HOST: 0.0.0.0
+      HEALTH_PORT: "8087"
+      TEMP_WORK_DIR: /tmp/convera-jobs
+      MAX_JOB_TIMEOUT_SECONDS: ${MAX_JOB_TIMEOUT_SECONDS:-180}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET}
+      CLOUDINARY_ROOT_FOLDER: ${CLOUDINARY_ROOT_FOLDER:-convera/prod}
+      JOB_PAYLOAD_ENCRYPTION_KEY: ${JOB_PAYLOAD_ENCRYPTION_KEY}
+    networks:
+      - convera_prod_net
+    logging: *default-logging
+
+volumes:
+  convera_redis_prod_data:
+
+networks:
+  convera_prod_net:
+    driver: bridge

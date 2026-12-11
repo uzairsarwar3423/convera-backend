@@ -1,0 +1,120 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: convera-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - convera_redis_data:/data
+    networks:
+      - convera_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  nest-backend:
+    build:
+      context: ../nest-backend
+      dockerfile: Dockerfile
+    image: convera-nest-backend:local
+    container_name: convera-nest-backend
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${NEST_PORT:-3023}:3023"
+    environment:
+      PORT: "3023"
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379
+    env_file:
+      - ../nest-backend/.env
+    networks:
+      - convera_net
+
+  worker-fast:
+    build:
+      context: ../python-engine
+      dockerfile: Dockerfile
+    image: convera-python-engine:local
+    container_name: convera-worker-fast
+    restart: unless-stopped
+    profiles: ["full", "worker"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1600m
+    ports:
+      - "127.0.0.1:${PYTHON_PORT:-8087}:8087"
+    environment:
+      ENV: development
+      REDIS_URL: redis://redis:6379
+      WORKER_QUEUE_NAME: convert-fast
+      WORKER_CONCURRENCY: "4"
+      HEALTH_PORT: "8087"
+      TEMP_WORK_DIR: /tmp/convera-jobs
+    env_file:
+      - ../python-engine/.env
+    networks:
+      - convera_net
+
+  worker-office:
+    build:
+      context: ../python-engine
+      dockerfile: Dockerfile
+    image: convera-python-engine:local
+    container_name: convera-worker-office
+    restart: unless-stopped
+    profiles: ["full", "worker"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1600m
+    environment:
+      ENV: development
+      REDIS_URL: redis://redis:6379
+      WORKER_QUEUE_NAME: convert-office
+      WORKER_CONCURRENCY: "2"
+      HEALTH_PORT: "8087"
+      TEMP_WORK_DIR: /tmp/convera-jobs
+    env_file:
+      - ../python-engine/.env
+    networks:
+      - convera_net
+
+  worker-heavy:
+    build:
+      context: ../python-engine
+      dockerfile: Dockerfile
+    image: convera-python-engine:local
+    container_name: convera-worker-heavy
+    restart: unless-stopped
+    profiles: ["full", "worker"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 1600m
+    environment:
+      ENV: development
+      REDIS_URL: redis://redis:6379
+      WORKER_QUEUE_NAME: convert-heavy
+      WORKER_CONCURRENCY: "2"
+      HEALTH_PORT: "8087"
+      TEMP_WORK_DIR: /tmp/convera-jobs
+    env_file:
+      - ../python-engine/.env
+    networks:
+      - convera_net
+
+volumes:
+  convera_redis_data:
+
+networks:
+  convera_net:
+    driver: bridge

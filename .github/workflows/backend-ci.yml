@@ -1,0 +1,230 @@
+name: Convera Backend CI/CD
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: convera-backend-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  nest-backend:
+    name: NestJS Test, Lint & Build
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: nest-backend
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: nest-backend/package-lock.json
+
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - run: npm run test:e2e
+        env:
+          PORT: "3023"
+          REDIS_ENABLED: "true"
+          TEST_LIVE_REDIS: "true"
+          REDIS_URL: redis://127.0.0.1:6379
+
+  python-engine:
+    name: Python Engine Docker, Lint & Tests
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Python Engine Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./python-engine
+          push: false
+          load: true
+          tags: convera-python-engine:ci
+          cache-from: type=gha,scope=python-engine
+          cache-to: type=gha,scope=python-engine,mode=max
+
+      - name: Run ruff and pytest inside Docker
+        run: |
+          docker run --rm --network host \
+            -e TEST_REDIS_URL=redis://127.0.0.1:6379 \
+            convera-python-engine:ci \
+            sh -c "ruff check convera_engine tests && pytest -v"
+
+  publish-images:
+    name: Build & Push Docker Images (GHCR)
+    needs: [nest-backend, python-engine]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      ghcr_owner: ${{ steps.owner.outputs.value }}
+      image_tag: ${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve lowercase GHCR owner
+        id: owner
+        run: echo "value=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push NestJS image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./nest-backend
+          push: true
+          tags: |
+            ghcr.io/${{ steps.owner.outputs.value }}/convera-nest-backend:${{ github.sha }}
+            ghcr.io/${{ steps.owner.outputs.value }}/convera-nest-backend:latest
+          cache-from: type=gha,scope=nest-backend
+          cache-to: type=gha,scope=nest-backend,mode=max
+
+      - name: Build & push Python Engine image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./python-engine
+          push: true
+          tags: |
+            ghcr.io/${{ steps.owner.outputs.value }}/convera-python-engine:${{ github.sha }}
+            ghcr.io/${{ steps.owner.outputs.value }}/convera-python-engine:latest
+          cache-from: type=gha,scope=python-engine
+          cache-to: type=gha,scope=python-engine,mode=max
+
+  deploy-vps:
+    name: Deploy to VPS
+    needs: [publish-images]
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check VPS secret configuration
+        id: vps_check
+        env:
+          HAS_HOST: ${{ secrets.VPS_HOST != '' }}
+          HAS_USER: ${{ secrets.VPS_USER != '' }}
+          HAS_KEY: ${{ secrets.VPS_SSH_KEY != '' }}
+        run: |
+          if [ "$HAS_HOST" = "true" ] && [ "$HAS_USER" = "true" ] && [ "$HAS_KEY" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping VPS SSH deployment until VPS_HOST, VPS_USER, and VPS_SSH_KEY GitHub Secrets are configured."
+          fi
+
+      - name: Deploy containers over SSH
+        if: steps.vps_check.outputs.ready == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_DEPLOY_PATH: ${{ secrets.VPS_DEPLOY_PATH || '/opt/convera-backend' }}
+          PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || secrets.GITHUB_TOKEN }}
+          GHCR_OWNER: ${{ needs.publish-images.outputs.ghcr_owner }}
+          IMAGE_TAG: ${{ needs.publish-images.outputs.image_tag }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/convera_vps
+          chmod 600 ~/.ssh/convera_vps
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/convera_vps -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            "mkdir -p '$VPS_DEPLOY_PATH/infrastructure/nginx'"
+
+          scp -i ~/.ssh/convera_vps -P "$VPS_PORT" \
+            infrastructure/docker-compose.prod.yml \
+            "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_PATH/infrastructure/docker-compose.prod.yml"
+
+          scp -i ~/.ssh/convera_vps -P "$VPS_PORT" \
+            infrastructure/nginx/convera.rapto.cloud.conf \
+            "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_PATH/infrastructure/nginx/convera.rapto.cloud.conf"
+
+          if [ -n "$PROD_ENV_FILE" ]; then
+            printf '%s\n' "$PROD_ENV_FILE" | ssh -i ~/.ssh/convera_vps -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+              "cat > '$VPS_DEPLOY_PATH/.env.prod.tmp' && chmod 600 '$VPS_DEPLOY_PATH/.env.prod.tmp' && mv '$VPS_DEPLOY_PATH/.env.prod.tmp' '$VPS_DEPLOY_PATH/.env.prod'"
+          fi
+
+          ssh -i ~/.ssh/convera_vps -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" bash -s <<EOF
+            set -euo pipefail
+            cd "$VPS_DEPLOY_PATH"
+            if [ ! -f .env.prod ]; then
+              echo "ERROR: $VPS_DEPLOY_PATH/.env.prod not found. Set GitHub Secret PROD_ENV_FILE or create .env.prod on the VPS."
+              exit 1
+            fi
+
+            set -a && source .env.prod && set +a
+            export GHCR_OWNER="$GHCR_OWNER"
+            export IMAGE_TAG="$IMAGE_TAG"
+
+            echo "$GHCR_PULL_TOKEN" | docker login ghcr.io -u "$GHCR_OWNER" --password-stdin
+
+            docker compose -f infrastructure/docker-compose.prod.yml --env-file .env.prod pull
+            docker compose -f infrastructure/docker-compose.prod.yml --env-file .env.prod up -d --remove-orphans
+
+            NEST_CHECK_PORT="\${NEST_PORT:-3023}"
+            PYTHON_CHECK_PORT="\${PYTHON_PORT:-8087}"
+
+            for i in \$(seq 1 20); do
+              if curl -fsS "http://127.0.0.1:\${NEST_CHECK_PORT}/api/v1/health" >/dev/null && \
+                 curl -fsS "http://127.0.0.1:\${PYTHON_CHECK_PORT}/health" >/dev/null; then
+                echo "Convera backend healthy on Nest :\${NEST_CHECK_PORT} and Python :\${PYTHON_CHECK_PORT}"
+                docker image prune -f >/dev/null 2>&1 || true
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "Health check failed after deploy:"
+            docker compose -f infrastructure/docker-compose.prod.yml --env-file .env.prod logs --tail=60
+            exit 1
+          EOF
+          rm -f ~/.ssh/convera_vps
