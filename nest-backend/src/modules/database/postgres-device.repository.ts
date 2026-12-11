@@ -39,6 +39,7 @@ export class PostgresDeviceRepository implements DeviceRepository {
        )
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (id) DO UPDATE SET
+         encrypted_signing_key = EXCLUDED.encrypted_signing_key,
          platform = EXCLUDED.platform,
          app_version = EXCLUDED.app_version,
          is_blocked = EXCLUDED.is_blocked,

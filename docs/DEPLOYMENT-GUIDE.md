@@ -84,7 +84,7 @@ Add these secrets so CI/CD pushes your `.env.prod` and deploys automatically on 
 | `VPS_SSH_KEY` | Yes (for auto-deploy) | Full private SSH key (`-----BEGIN OPENSSH PRIVATE KEY----- ...`) |
 | `VPS_PORT` | Optional (default `22`) | Custom SSH port if not `22` |
 | `VPS_DEPLOY_PATH` | Optional (default `/opt/convera-backend`) | Directory on VPS where Compose runs |
-| `PROD_ENV_FILE` | **Recommended** (acts as your GitHub-stored `.env`) | Paste the complete contents of `infrastructure/.env.prod.example` filled with your real production Supabase `DATABASE_URL`, `CLOUDINARY_*`, generated 64-hex keys, `CORS_ORIGINS=https://convera.rapto.cloud`, `NEST_PORT=3023`, `PYTHON_PORT=8087`, and lowercase `GHCR_OWNER` |
+| `PROD_ENV_FILE` | **Recommended** (acts as your GitHub-stored `.env`) | Paste the complete contents of `infrastructure/.env.prod.example` filled with your real production Supabase `DATABASE_URL`, `CLOUDINARY_*`, generated 64-hex keys, `CORS_ORIGINS=https://convera.rapto.cloud,http://localhost:8081,http://127.0.0.1:8081`, `NEST_PORT=3023`, `PYTHON_PORT=8087`, and lowercase `GHCR_OWNER` |
 | `GHCR_PULL_TOKEN` | Required if repo/packages are private | GitHub Classic PAT with `read:packages` scope so the VPS can pull from `ghcr.io` reliably (or set both GHCR packages to Public in GitHub Package Settings) |
 
 > Security Note: Never store real `.env` files inside Git commits. Storing the production `.env` inside GitHub's encrypted **`PROD_ENV_FILE`** secret keeps passwords out of Git history while letting every CI/CD run deploy updated environment variables cleanly (`chmod 600 .env.prod` on the VPS).

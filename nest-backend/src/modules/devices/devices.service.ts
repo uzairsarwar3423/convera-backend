@@ -74,6 +74,7 @@ export class DevicesService {
 
       const updated: DeviceRecord = {
         ...existing,
+        encryptedSigningKey: encryptAesGcm(normalizedSecret, encKey),
         platform: input.platform,
         appVersion: input.appVersion,
         lastSeenAt: now,

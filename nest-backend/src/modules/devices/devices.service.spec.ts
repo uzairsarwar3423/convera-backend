@@ -13,7 +13,7 @@ import { DevicesService } from './devices.service.js';
 describe('DevicesService', () => {
   let service: DevicesService;
   let repo: InMemoryDeviceRepository;
-  const encKey = randomBytes(32).toString('hex');
+  let encKey = randomBytes(32).toString('hex');
   const deviceId = '8b7d4e21-4c9a-4f2d-9b30-2a19d3f81c01';
   const secretHash = sha256Hex('device-secret-token-xyz');
 
@@ -138,5 +138,47 @@ describe('DevicesService', () => {
         path: '/api/v1/devices/me',
       }),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('re-encrypts stored signing key when verified device re-registers under a rotated key', async () => {
+    await service.registerDevice({
+      deviceId,
+      secretHash,
+      platform: 'unknown',
+      appVersion: '1.0.0',
+    });
+
+    // Rotate DEVICE_SECRET_ENCRYPTION_KEY cleanly (e.g. dev -> prod key mismatch on shared DB)
+    encKey = randomBytes(32).toString('hex');
+
+    const ts1 = String(Date.now());
+    await expect(
+      service.verifyHmacRequest({
+        deviceId,
+        timestampHeader: ts1,
+        signatureHeader: sign('POST', '/api/v1/uploads', ts1),
+        method: 'POST',
+        path: '/api/v1/uploads',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // Re-registering with matching secretHash re-encrypts the signing key with the new server key
+    const rereg = await service.registerDevice({
+      deviceId,
+      secretHash,
+      platform: 'unknown',
+      appVersion: '1.0.0',
+    });
+    expect(rereg.isNew).toBe(false);
+
+    const ts2 = String(Date.now());
+    const verified = await service.verifyHmacRequest({
+      deviceId,
+      timestampHeader: ts2,
+      signatureHeader: sign('POST', '/api/v1/uploads', ts2),
+      method: 'POST',
+      path: '/api/v1/uploads',
+    });
+    expect(verified.deviceId).toBe(deviceId);
   });
 });
