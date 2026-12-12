@@ -12,6 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { encryptAesGcm } from '../../common/crypto/aes-gcm.util.js';
 import type { AppEnv } from '../../config/env.validation.js';
@@ -180,7 +181,7 @@ export class JobsService {
     return { items, nextCursor };
   }
 
-  async getDownloadInfo(deviceId: string, jobId: string) {
+  async getDownloadInfo(deviceId: string, jobId: string, publicApiBaseUrl?: string) {
     const job = await this.requireOwnedJob(deviceId, jobId);
     if (job.status === 'expired') {
       throw new GoneException({
@@ -208,19 +209,183 @@ export class JobsService {
     }
 
     const ttlSeconds = this.configService.get('SIGNED_DOWNLOAD_TTL_SECONDS', { infer: true });
-    const downloadUrl = this.storageProvider.getSignedDownloadUrl({
-      publicId: outputAsset.cloudinaryPublicId,
-      ttlSeconds,
-      attachment: true,
-    });
+    const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const encKey = this.configService.get('JOB_PAYLOAD_ENCRYPTION_KEY', { infer: true });
+    const sig = createHmac('sha256', encKey)
+      .update(`output:${job.id}:${exp}`)
+      .digest('hex');
+    const path = `/output-files/${job.id}?exp=${exp}&sig=${sig}`;
+
+    const fallbackUrl =
+      this.storageProvider.getSignedCdnUrl?.({
+        publicId: outputAsset.cloudinaryPublicId,
+        ttlSeconds,
+        attachment: true,
+      }) ??
+      this.storageProvider.getSignedDownloadUrl({
+        publicId: outputAsset.cloudinaryPublicId,
+        ttlSeconds,
+        attachment: true,
+      });
+
+    const downloadUrl = publicApiBaseUrl
+      ? `${publicApiBaseUrl.replace(/\/+$/, '')}${path}`
+      : fallbackUrl;
 
     return {
       downloadUrl,
+      path,
       outputFilename: job.outputFilename ?? outputAsset.sanitizedFilename,
       mimeType: outputAsset.mimeType,
       sizeBytes: outputAsset.sizeBytes,
-      expiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+      expiresAt: new Date(exp * 1000).toISOString(),
     };
+  }
+
+  async getSignedOutputDownloadPayload(
+    jobId: string,
+    expRaw: string,
+    sigRaw: string,
+  ): Promise<
+    | { kind: 'buffer'; buffer: Buffer; filename: string; mimeType: string }
+    | {
+        kind: 'stream';
+        stream: NodeJS.ReadableStream;
+        contentLength?: number;
+        filename: string;
+        mimeType: string;
+      }
+  > {
+    const expSec = Number(expRaw);
+    if (!Number.isFinite(expSec) || expSec < Math.floor(Date.now() / 1000)) {
+      throw new ForbiddenException({
+        code: ERROR_CODES.TIMESTAMP_EXPIRED,
+        message: 'Download URL has expired.',
+      });
+    }
+
+    const encKey = this.configService.get('JOB_PAYLOAD_ENCRYPTION_KEY', { infer: true });
+    const expectedHex = createHmac('sha256', encKey)
+      .update(`output:${jobId}:${expRaw}`)
+      .digest('hex');
+
+    const gotBuf = Buffer.from(sigRaw, 'utf8');
+    const expBuf = Buffer.from(expectedHex, 'utf8');
+    if (gotBuf.length !== expBuf.length || !timingSafeEqual(gotBuf, expBuf)) {
+      throw new ForbiddenException({
+        code: ERROR_CODES.INVALID_SIGNATURE,
+        message: 'Invalid download URL signature.',
+      });
+    }
+
+    const job = await this.jobRepo.findById(jobId);
+    if (!job || job.status === 'expired' || job.status !== 'completed' || !job.outputFileId) {
+      throw new GoneException({
+        code: ERROR_CODES.OUTPUT_EXPIRED,
+        message: 'Converted output is unavailable or has expired.',
+      });
+    }
+
+    const outputAsset = await this.fileAssetRepo.findById(job.outputFileId);
+    if (
+      !outputAsset ||
+      outputAsset.storageStatus !== 'active' ||
+      outputAsset.expiresAt.getTime() <= Date.now()
+    ) {
+      throw new GoneException({
+        code: ERROR_CODES.OUTPUT_EXPIRED,
+        message: 'Converted output file has expired.',
+      });
+    }
+
+    const filename = job.outputFilename ?? outputAsset.sanitizedFilename;
+    const mimeType = outputAsset.mimeType;
+
+    if (this.queueProducer.getOutputFileBytes) {
+      const hotBytes = await this.queueProducer.getOutputFileBytes(job.id);
+      if (hotBytes && hotBytes.byteLength > 0) {
+        return { kind: 'buffer', buffer: hotBytes, filename, mimeType };
+      }
+    }
+
+    const candidateUrls: string[] = [];
+    const cdnUrl = this.storageProvider.getSignedCdnUrl?.({
+      publicId: outputAsset.cloudinaryPublicId,
+      ttlSeconds: 300,
+      attachment: false,
+    });
+    if (cdnUrl) {
+      candidateUrls.push(cdnUrl);
+    }
+    candidateUrls.push(
+      this.storageProvider.getSignedDownloadUrl({
+        publicId: outputAsset.cloudinaryPublicId,
+        ttlSeconds: 300,
+        attachment: false,
+      }),
+    );
+
+    let upstreamRes: Response | null = null;
+    for (const url of candidateUrls) {
+      try {
+        const res = await fetch(url, { redirect: 'follow' });
+        if (res.ok && res.body) {
+          upstreamRes = res;
+          break;
+        }
+      } catch {
+        // Try next candidate URL
+      }
+    }
+
+    if (!upstreamRes || !upstreamRes.body) {
+      throw new ServiceUnavailableException({
+        code: ERROR_CODES.STORAGE_ERROR,
+        message: 'Unable to fetch converted file from storage.',
+      });
+    }
+
+    const rawLength = Number(upstreamRes.headers.get('content-length') ?? outputAsset.sizeBytes);
+    const contentLength =
+      Number.isFinite(rawLength) && rawLength > 0 ? rawLength : outputAsset.sizeBytes;
+    const sourceStream = Readable.fromWeb(upstreamRes.body as never);
+    const maxCacheBytes = 12 * 1024 * 1024;
+
+    if (
+      this.queueProducer.setOutputFileBytes &&
+      contentLength > 0 &&
+      contentLength <= maxCacheBytes
+    ) {
+      const tee = new PassThrough();
+      const chunks: Buffer[] = [];
+      let totalCaptured = 0;
+      let abortedCapture = false;
+
+      sourceStream.on('data', (chunk: Buffer) => {
+        if (!abortedCapture) {
+          totalCaptured += chunk.byteLength;
+          if (totalCaptured <= maxCacheBytes) {
+            chunks.push(Buffer.from(chunk));
+          } else {
+            abortedCapture = true;
+            chunks.length = 0;
+          }
+        }
+      });
+      sourceStream.on('end', () => {
+        if (!abortedCapture && chunks.length > 0) {
+          void this.queueProducer
+            .setOutputFileBytes?.(job.id, Buffer.concat(chunks), 1800)
+            .catch(() => undefined);
+        }
+      });
+      sourceStream.on('error', (err) => tee.destroy(err));
+      sourceStream.pipe(tee);
+
+      return { kind: 'stream', stream: tee, contentLength, filename, mimeType };
+    }
+
+    return { kind: 'stream', stream: sourceStream, contentLength, filename, mimeType };
   }
 
   async getPreviewInfo(
@@ -546,6 +711,9 @@ export class JobsService {
     const previewPublicIds = this.queueProducer.deletePreviewManifest
       ? await this.queueProducer.deletePreviewManifest(job.id)
       : [];
+    if (this.queueProducer.deleteOutputFileCache) {
+      await this.queueProducer.deleteOutputFileCache(job.id);
+    }
     for (const pid of previewPublicIds) {
       publicIdsToDelete.push(pid);
     }

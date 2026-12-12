@@ -67,6 +67,8 @@ describe('JobsService', () => {
       getCachedPreviewManifest: async () => null,
       getPreviewPageBytes: async (_j, p) => Buffer.from(`RIFF0000WEBP_P${p}`),
       deletePreviewManifest: async () => [],
+      getOutputFileBytes: async () => Buffer.from('%PDF-1.7-CACHED-OUTPUT'),
+      deleteOutputFileCache: async () => undefined,
       renderPreviewAndWait: async () => ({
         ok: true,
         manifest: {
@@ -262,6 +264,27 @@ describe('JobsService', () => {
 
     await expect(
       service.getSignedPreviewPageBuffer(pptJob.id, 1, exp, 'tampered_sig'),
+    ).rejects.toThrow(ForbiddenException);
+
+    const downloadInfo = await service.getDownloadInfo(
+      deviceA,
+      pptJob.id,
+      'https://convera.rapto.cloud/api/v1',
+    );
+    expect(downloadInfo.path).toContain(`/output-files/${pptJob.id}`);
+    expect(downloadInfo.downloadUrl).toContain('https://convera.rapto.cloud/api/v1/output-files/');
+
+    const dlUrl = new URL(downloadInfo.downloadUrl);
+    const dlExp = dlUrl.searchParams.get('exp')!;
+    const dlSig = dlUrl.searchParams.get('sig')!;
+    const hotPayload = await service.getSignedOutputDownloadPayload(pptJob.id, dlExp, dlSig);
+    expect(hotPayload.kind).toBe('buffer');
+    if (hotPayload.kind === 'buffer') {
+      expect(hotPayload.buffer.toString('utf8')).toBe('%PDF-1.7-CACHED-OUTPUT');
+    }
+
+    await expect(
+      service.getSignedOutputDownloadPayload(pptJob.id, dlExp, 'tampered_sig'),
     ).rejects.toThrow(ForbiddenException);
   });
 });

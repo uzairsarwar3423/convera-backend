@@ -179,7 +179,20 @@ async def process_conversion_job(
                 f"{job_id}/{output_id}{result.output_extension}"
             )
             checksum = sha256_file(result.output_path)
-            uploaded = await storage.upload_private_raw(result.output_path, output_public_id)
+
+            async def _warm_output_cache() -> None:
+                if not hasattr(events, "cache_output_bytes"):
+                    return
+                with contextlib.suppress(Exception):
+                    max_hot_bytes = 12 * 1024 * 1024
+                    if result.output_path.stat().st_size <= max_hot_bytes:
+                        raw_bytes = await asyncio.to_thread(result.output_path.read_bytes)
+                        await events.cache_output_bytes(job_id, raw_bytes, ttl_seconds=1800)
+
+            uploaded, _ = await asyncio.gather(
+                storage.upload_private_raw(result.output_path, output_public_id),
+                _warm_output_cache(),
+            )
 
             duration_ms = int((time.monotonic() - started) * 1000)
             peak_rss_mb: float | None = None

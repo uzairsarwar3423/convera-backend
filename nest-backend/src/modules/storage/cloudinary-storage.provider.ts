@@ -92,6 +92,16 @@ export class CloudinaryStorageProvider implements StorageProvider {
     });
   }
 
+  getSignedCdnUrl(input: SignedDownloadInput): string {
+    this.assertConfigured();
+    return cloudinary.url(input.publicId, {
+      resource_type: 'raw',
+      type: 'authenticated',
+      sign_url: true,
+      secure: true,
+    });
+  }
+
   async deleteAssets(publicIds: string[]): Promise<void> {
     if (publicIds.length === 0) return;
     this.assertConfigured();

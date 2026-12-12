@@ -65,6 +65,10 @@ export interface JobQueueProducer {
   getCachedPreviewManifest?(jobId: string): Promise<PreviewManifestRecord | null>;
   getPreviewPageBytes?(jobId: string, pageNumber: number): Promise<Buffer | null>;
   deletePreviewManifest?(jobId: string): Promise<string[]>;
+  hasCachedOutputBytes?(jobId: string): Promise<boolean>;
+  getOutputFileBytes?(jobId: string): Promise<Buffer | null>;
+  setOutputFileBytes?(jobId: string, bytes: Buffer, ttlSeconds?: number): Promise<void>;
+  deleteOutputFileCache?(jobId: string): Promise<void>;
   renderPreviewAndWait?(
     payload: EnqueuePreviewPayload,
     timeoutSeconds?: number,

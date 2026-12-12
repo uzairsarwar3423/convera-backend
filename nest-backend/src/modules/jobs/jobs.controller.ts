@@ -123,12 +123,22 @@ export class JobsController {
 
   @Get(':jobId/download')
   @Throttle({ short: { limit: 30, ttl: 60_000 } })
-  @ApiOperation({ summary: 'Generate a short-lived signed Cloudinary download URL for a completed job' })
+  @ApiOperation({ summary: 'Generate a high-speed signed download URL for a completed job' })
   async downloadJob(
     @Param('jobId', new ParseUUIDPipe({ version: '4' })) jobId: string,
     @Req() req: DeviceAuthenticatedRequest,
   ) {
-    return okResponse(await this.jobsService.getDownloadInfo(req.device!.deviceId, jobId), req);
+    const rawProto = req.headers['x-forwarded-proto'];
+    const proto = (Array.isArray(rawProto) ? rawProto[0] : rawProto)?.split(',')[0]?.trim() || req.protocol || 'https';
+    const rawHost = req.headers['x-forwarded-host'] ?? req.headers.host;
+    const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.split(',')[0]?.trim();
+    const apiBasePath = (req.originalUrl?.split('/jobs/')[0] ?? '/api/v1').replace(/\/+$/, '');
+    const publicApiBaseUrl = host ? `${proto}://${host}${apiBasePath}` : undefined;
+
+    return okResponse(
+      await this.jobsService.getDownloadInfo(req.device!.deviceId, jobId, publicApiBaseUrl),
+      req,
+    );
   }
 
   @Get(':jobId/preview')

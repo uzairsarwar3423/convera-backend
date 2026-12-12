@@ -21,5 +21,6 @@ export interface SignedDownloadInput {
 export interface StorageProvider {
   uploadPrivateRaw(input: UploadPrivateRawInput): Promise<UploadPrivateRawResult>;
   getSignedDownloadUrl(input: SignedDownloadInput): string;
+  getSignedCdnUrl?(input: SignedDownloadInput): string;
   deleteAssets(publicIds: string[]): Promise<void>;
 }

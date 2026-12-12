@@ -6,11 +6,12 @@ import { BullMqJobQueueProducer } from './bullmq-job-queue.producer.js';
 import { JOB_QUEUE_PRODUCER } from './job-queue.port.js';
 import { JobsController } from './jobs.controller.js';
 import { JobsService } from './jobs.service.js';
+import { OutputFilesController } from './output-files.controller.js';
 import { PreviewPagesController } from './preview-pages.controller.js';
 
 @Module({
   imports: [DevicesModule, ToolsModule, StorageModule],
-  controllers: [JobsController, PreviewPagesController],
+  controllers: [JobsController, PreviewPagesController, OutputFilesController],
   providers: [
     JobsService,
     BullMqJobQueueProducer,

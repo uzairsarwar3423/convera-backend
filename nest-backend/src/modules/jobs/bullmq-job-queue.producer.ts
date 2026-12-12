@@ -132,6 +132,29 @@ export class BullMqJobQueueProducer implements JobQueueProducer, OnModuleDestroy
     return this.redis.getBuffer(`convera:preview:v2:bytes:${jobId}:${pageNumber}`);
   }
 
+  async hasCachedOutputBytes(jobId: string): Promise<boolean> {
+    if (!this.redis) return false;
+    const count = await this.redis.exists(`convera:output:v1:bytes:${jobId}`);
+    return count > 0;
+  }
+
+  async getOutputFileBytes(jobId: string): Promise<Buffer | null> {
+    if (!this.redis) return null;
+    return this.redis.getBuffer(`convera:output:v1:bytes:${jobId}`);
+  }
+
+  async setOutputFileBytes(jobId: string, bytes: Buffer, ttlSeconds = 1800): Promise<void> {
+    if (!this.redis || bytes.byteLength === 0 || bytes.byteLength > 12 * 1024 * 1024) {
+      return;
+    }
+    await this.redis.set(`convera:output:v1:bytes:${jobId}`, bytes, 'EX', ttlSeconds);
+  }
+
+  async deleteOutputFileCache(jobId: string): Promise<void> {
+    if (!this.redis) return;
+    await this.redis.unlink(`convera:output:v1:bytes:${jobId}`);
+  }
+
   async deletePreviewManifest(jobId: string): Promise<string[]> {
     if (!this.redis) return [];
     const manifestKey = `convera:preview:v2:manifest:${jobId}`;

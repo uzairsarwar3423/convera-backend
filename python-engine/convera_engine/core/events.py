@@ -10,6 +10,7 @@ import redis.asyncio as aioredis
 
 JOB_EVENTS_CHANNEL = "convera:job-events"
 CANCEL_KEY_PREFIX = "convera:cancel:"
+OUTPUT_CACHE_KEY_PREFIX = "convera:output:v1:bytes:"
 
 
 class EventPublisher(Protocol):
@@ -60,6 +61,13 @@ class RedisEventPublisher:
     async def is_cancelled(self, job_id: str) -> bool:
         val = await self._redis.get(f"{CANCEL_KEY_PREFIX}{job_id}")
         return val is not None
+
+    async def cache_output_bytes(
+        self, job_id: str, data: bytes, ttl_seconds: int = 1800
+    ) -> None:
+        if not data:
+            return
+        await self._bin_redis.set(f"{OUTPUT_CACHE_KEY_PREFIX}{job_id}", data, ex=ttl_seconds)
 
     async def close(self) -> None:
         await self._redis.aclose()
