@@ -969,7 +969,7 @@ def test_build_runs_from_chars_does_not_split_tracked_letters() -> None:
         )
         x += 8.9
 
-    runs, _, _, _ = build_runs_from_chars(chars, [], [], single_line=True)
+    runs, _, _, _ = build_runs_from_chars(chars, [], [])
     rendered = "".join(r.text for r in runs)
     assert rendered == "Quarterly Report"
 

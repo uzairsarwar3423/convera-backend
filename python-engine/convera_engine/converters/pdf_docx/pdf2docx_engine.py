@@ -25,14 +25,14 @@ from convera_engine.converters.pdf_docx.styling import sanitize_xml_text
 
 logger = structlog.get_logger(__name__)
 
-_DIGITAL_KINDS = frozenset({"digital_flow", "digital_table_heavy", "digital_fixed_slide"})
+_DIGITAL_KINDS = frozenset({"digital_flow", "digital_table_heavy"})
 _WIDE_SPACE_RE = re.compile(r" {8,}")
 
 
 def is_pdf2docx_available() -> bool:
-    """Return True if both PyMuPDF (fitz) and pdf2docx are importable."""
+    """Return True if both PyMuPDF (pymupdf) and pdf2docx are importable."""
     try:
-        import fitz  # noqa: F401
+        import pymupdf  # noqa: F401
         from pdf2docx import Converter  # noqa: F401
 
         return True
