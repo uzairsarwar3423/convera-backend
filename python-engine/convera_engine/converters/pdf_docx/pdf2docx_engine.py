@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import docx
+import structlog
 from docx.enum.text import WD_TAB_ALIGNMENT
 from docx.oxml.ns import qn
 from docx.shared import Pt
@@ -21,9 +22,8 @@ from convera_engine.converters.pdf_docx.inspector import (
     PageProfile,
 )
 from convera_engine.converters.pdf_docx.styling import sanitize_xml_text
-from convera_engine.utils.logging import get_logger
 
-logger = get_logger("pdf2docx_engine")
+logger = structlog.get_logger(__name__)
 
 _DIGITAL_KINDS = frozenset({"digital_flow", "digital_table_heavy", "digital_fixed_slide"})
 _WIDE_SPACE_RE = re.compile(r" {8,}")
@@ -72,12 +72,12 @@ def _strip_black_shading_from_element(elem: Any) -> None:
 
 
 def _unwrap_1x1_decorative_frame_tables(doc: docx.Document) -> None:
-    """Unwrap single-cell outer border boxes that hold multiple body paragraphs."""
+    """Unwrap single-cell outer border boxes that wrap body paragraphs/tables."""
     for tbl in list(doc.tables):
         if len(tbl.rows) != 1 or len(tbl.columns) != 1:
             continue
         cell = tbl.cell(0, 0)
-        if len(cell.paragraphs) < 2 or cell.tables:
+        if len(cell.paragraphs) < 2 and not cell.tables:
             continue
         # Only unwrap if the single cell has no distinct background fill
         shd_list = cell._tc.xpath("./w:tcPr/w:shd")
@@ -94,10 +94,10 @@ def _unwrap_1x1_decorative_frame_tables(doc: docx.Document) -> None:
         if parent is None:
             continue
         insert_idx = list(parent).index(tbl_elem)
-        for p in cell.paragraphs:
-            p_elem = p._p
-            parent.insert(insert_idx, p_elem)
-            insert_idx += 1
+        for child in list(cell._tc):
+            if child.tag in {qn("w:p"), qn("w:tbl")}:
+                parent.insert(insert_idx, child)
+                insert_idx += 1
         parent.remove(tbl_elem)
 
 
@@ -161,9 +161,18 @@ def _normalize_superscripts_and_sanitize_para(para: Any) -> None:
             except ValueError:
                 pos_val = 0
         sz = run.font.size.pt if run.font.size is not None else base_sz
-        if pos_val >= 3 and sz <= base_sz * 0.82 and run.text.strip():
+        txt = run.text.strip()
+        is_raised_sup = pos_val >= 3 and sz <= base_sz * 0.82 and bool(txt)
+        is_compact_sup = (
+            base_sz >= 10.0
+            and sz <= base_sz * 0.72
+            and 1 <= len(txt) <= 4
+            and txt.isalnum()
+        )
+        if is_raised_sup or is_compact_sup:
             run.font.superscript = True
-            rpr.remove(pos)
+            if pos is not None:
+                rpr.remove(pos)
 
 
 def _composite_transparent_media_onto_white(docx_path: Path) -> int:
