@@ -175,7 +175,9 @@ def build_runs_from_chars(
             and gap_x > space_gap_thresh
             and (not current_chars or current_chars[-1] not in {" ", "\n"})
             and not (txt in {",", ".", ";", ":", "!", "?", ")", "]"} and gap_x < modal_size * 0.42)
-            and not (current_chars and current_chars[-1] in {"(", "["} and gap_x < modal_size * 0.42)
+            and not (
+                current_chars and current_chars[-1] in {"(", "["} and gap_x < modal_size * 0.42
+            )
         ):
             current_chars.append(" ")
 

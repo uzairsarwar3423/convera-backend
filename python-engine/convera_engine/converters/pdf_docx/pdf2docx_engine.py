@@ -211,7 +211,11 @@ def _postprocess_pdf2docx_file(docx_path: Path, profile: DocumentProfile) -> dic
     if doc.sections:
         sec = doc.sections[0]
         try:
-            pw = (sec.page_width.pt or 595.0) - (sec.left_margin.pt or 54.0) - (sec.right_margin.pt or 54.0)
+            pw = (
+                (sec.page_width.pt or 595.0)
+                - (sec.left_margin.pt or 54.0)
+                - (sec.right_margin.pt or 54.0)
+            )
             printable_w = max(180.0, pw)
         except Exception:
             printable_w = 480.0

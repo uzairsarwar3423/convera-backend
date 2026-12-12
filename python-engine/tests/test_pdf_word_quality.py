@@ -992,7 +992,8 @@ async def test_pdf_to_word_multi_segment_line_does_not_scatter_words(tmp_path: P
                 b"BT /F1 11 Tf 50 740 Td (Section Alpha) Tj "
                 b"170 0 Td (Status Active) Tj "
                 b"170 0 Td (Region West) Tj ET\n"
-                b"BT /F1 11 Tf 50 700 Td (Normal body paragraph flows cleanly across the line.) Tj ET\n"
+                b"BT /F1 11 Tf 50 700 Td "
+                b"(Normal body paragraph flows cleanly across the line.) Tj ET\n"
             )
             page.Contents = pdf.make_stream(stream)
             pdf.save(src_pdf)
