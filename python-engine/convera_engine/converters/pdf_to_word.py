@@ -9,10 +9,15 @@ from pathlib import Path
 from typing import Any
 
 import docx
+import pdfplumber
 import structlog
 
 from convera_engine.converters.common import derive_output_filename
-from convera_engine.converters.pdf_docx.inspector import inspect_pdf
+from convera_engine.converters.pdf_docx.inspector import (
+    DocumentHeaderFooterSummary,
+    PageProfile,
+    inspect_pdf_document,
+)
 from convera_engine.converters.pdf_docx.layout_builder import build_docx_from_pdf
 from convera_engine.converters.pdf_docx.pdf2docx_engine import (
     can_use_pdf2docx_for_document,
@@ -40,6 +45,13 @@ def _verify_valid_docx_archive(path: Path) -> None:
         ) from exc
 
 
+def _inspect_document(
+    pdf_path: Path, ocr_mode: str
+) -> tuple[list[PageProfile], DocumentHeaderFooterSummary]:
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        return inspect_pdf_document(pdf, ocr_mode=ocr_mode)
+
+
 async def convert_pdf_to_word(ctx: ConverterContext) -> ConverterResult:
     """Reconstruct an editable, layout-preserved .docx from digital, scanned, or mixed PDFs."""
     started = time.monotonic()
@@ -64,13 +76,15 @@ async def convert_pdf_to_word(ctx: ConverterContext) -> ConverterResult:
     )
     out_path = ctx.sandbox.safe_output_path(out_name)
 
-    profile = await asyncio.to_thread(inspect_pdf, src_spec.local_path, ocr_mode=ocr_mode)
+    pages, hf_summary = await asyncio.to_thread(_inspect_document, src_spec.local_path, ocr_mode)
     metadata: dict[str, Any] | None = None
 
-    if can_use_pdf2docx_for_document(profile, engine_preference=engine_pref):
+    if can_use_pdf2docx_for_document(pages, engine_preference=engine_pref):
         try:
             await ctx.emit_progress("converting", "Reconstructing document layout...", 45)
-            metadata = await convert_with_pdf2docx(src_spec.local_path, out_path, profile)
+            metadata = await convert_with_pdf2docx(
+                src_spec.local_path, out_path, pages, hf_summary
+            )
             await asyncio.to_thread(_verify_valid_docx_archive, out_path)
         except Exception as exc:
             logger.warning(

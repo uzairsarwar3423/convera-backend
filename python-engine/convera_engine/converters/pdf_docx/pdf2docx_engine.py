@@ -16,8 +16,11 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from PIL import Image
 
-from convera_engine.converters.pdf_docx.inspector import DocumentProfile
-from convera_engine.converters.pdf_docx.styling import _sanitize_xml_text
+from convera_engine.converters.pdf_docx.inspector import (
+    DocumentHeaderFooterSummary,
+    PageProfile,
+)
+from convera_engine.converters.pdf_docx.styling import sanitize_xml_text
 from convera_engine.utils.logging import get_logger
 
 logger = get_logger("pdf2docx_engine")
@@ -38,7 +41,7 @@ def is_pdf2docx_available() -> bool:
 
 
 def can_use_pdf2docx_for_document(
-    profile: DocumentProfile,
+    pages: list[PageProfile],
     *,
     visual_fallback_pages: set[int] | None = None,
     compact_scale: float = 1.0,
@@ -51,9 +54,9 @@ def can_use_pdf2docx_for_document(
         return False
     if visual_fallback_pages:
         return False
-    if not profile.pages:
+    if not pages:
         return False
-    if any(p.kind not in _DIGITAL_KINDS for p in profile.pages):
+    if any(p.page_kind not in _DIGITAL_KINDS for p in pages):
         return False
     return is_pdf2docx_available()
 
@@ -142,7 +145,7 @@ def _normalize_superscripts_and_sanitize_para(para: Any) -> None:
     sizes = [r.font.size.pt for r in para.runs if r.font.size is not None and r.text.strip()]
     base_sz = max(sizes) if sizes else 11.0
     for run in para.runs:
-        cleaned = _sanitize_xml_text(run.text or "")
+        cleaned = sanitize_xml_text(run.text or "")
         if cleaned != run.text:
             run.text = cleaned
         if run.font.superscript:
@@ -200,7 +203,11 @@ def _composite_transparent_media_onto_white(docx_path: Path) -> int:
     return media_count
 
 
-def _postprocess_pdf2docx_file(docx_path: Path, profile: DocumentProfile) -> dict[str, Any]:
+def _postprocess_pdf2docx_file(
+    docx_path: Path,
+    pages: list[PageProfile],
+    hf_summary: DocumentHeaderFooterSummary,
+) -> dict[str, Any]:
     """Apply Convera hygiene & layout normalization on a pdf2docx-generated DOCX."""
     doc = docx.Document(str(docx_path))
 
@@ -241,11 +248,11 @@ def _postprocess_pdf2docx_file(docx_path: Path, profile: DocumentProfile) -> dic
     doc.save(str(docx_path))
     media_count = _composite_transparent_media_onto_white(docx_path)
 
-    page_modes = {str(p.page_index): "native_editable" for p in profile.pages}
-    page_kinds = {str(p.page_index): p.kind for p in profile.pages}
+    page_modes = {str(p.page_index): "native_editable" for p in pages}
+    page_kinds = {str(p.page_index): p.page_kind for p in pages}
 
     return {
-        "pageCount": profile.page_count,
+        "pageCount": len(pages),
         "tablesCount": len(doc.tables),
         "imagesCount": media_count,
         "ocrPagesUsed": 0,
@@ -253,8 +260,8 @@ def _postprocess_pdf2docx_file(docx_path: Path, profile: DocumentProfile) -> dic
         "visualFallbackPages": [],
         "pageModes": page_modes,
         "pageKinds": page_kinds,
-        "detectedHeaders": list(profile.headers_footers.header_texts),
-        "detectedFooters": list(profile.headers_footers.footer_texts),
+        "detectedHeaders": [hf_summary.header_text] if hf_summary.header_text else [],
+        "detectedFooters": [hf_summary.footer_text] if hf_summary.footer_text else [],
         "engine": "pdf2docx",
     }
 
@@ -262,7 +269,8 @@ def _postprocess_pdf2docx_file(docx_path: Path, profile: DocumentProfile) -> dic
 def _convert_sync_pdf2docx(
     pdf_path: Path,
     docx_path: Path,
-    profile: DocumentProfile,
+    pages: list[PageProfile],
+    hf_summary: DocumentHeaderFooterSummary,
 ) -> dict[str, Any]:
     """Run pdf2docx synchronously in a worker thread with bounded CPU threads."""
     from pdf2docx import Converter
@@ -282,18 +290,19 @@ def _convert_sync_pdf2docx(
     finally:
         cv.close()
 
-    return _postprocess_pdf2docx_file(docx_path, profile)
+    return _postprocess_pdf2docx_file(docx_path, pages, hf_summary)
 
 
 async def convert_with_pdf2docx(
     pdf_path: Path,
     docx_path: Path,
-    profile: DocumentProfile,
+    pages: list[PageProfile],
+    hf_summary: DocumentHeaderFooterSummary,
 ) -> dict[str, Any]:
     """Async wrapper converting digital PDFs via pdf2docx + post-processing."""
     logger.info(
         "pdf_docx_using_pdf2docx",
-        pages=profile.page_count,
-        kinds=[p.kind for p in profile.pages[:5]],
+        pages=len(pages),
+        kinds=[p.page_kind for p in pages[:5]],
     )
-    return await asyncio.to_thread(_convert_sync_pdf2docx, pdf_path, docx_path, profile)
+    return await asyncio.to_thread(_convert_sync_pdf2docx, pdf_path, docx_path, pages, hf_summary)
