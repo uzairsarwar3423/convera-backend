@@ -119,13 +119,29 @@ def build_runs_from_chars(
     if single_line:
         ordered = sorted(chars, key=lambda c: float(c.get("x0", 0.0)))
     else:
-        ordered = sorted(
-            chars,
-            key=lambda c: (
-                round(float(c.get("top", 0.0)) / max(4.0, modal_size * 0.5)),
-                float(c.get("x0", 0.0)),
-            ),
-        )
+        # Group into visual lines by vertical proximity before sorting each line left-to-right
+        # so slight baseline/superscript offsets never scramble character order.
+        y_tol = max(3.5, modal_size * 0.45)
+        y_sorted = sorted(chars, key=lambda c: float(c.get("top", 0.0)))
+        line_groups: list[list[dict[str, Any]]] = []
+        anchor_top: float | None = None
+        for ch in y_sorted:
+            ctop = float(ch.get("top", 0.0))
+            if anchor_top is None or abs(ctop - anchor_top) > y_tol:
+                line_groups.append([ch])
+                anchor_top = ctop
+            else:
+                line_groups[-1].append(ch)
+        ordered = [
+            ch
+            for grp in line_groups
+            for ch in sorted(grp, key=lambda c: float(c.get("x0", 0.0)))
+        ]
+
+    has_explicit_spaces = any(str(c.get("text", "")) == " " for c in ordered)
+    space_gap_thresh = (
+        max(3.2, modal_size * 0.34) if has_explicit_spaces else max(2.2, modal_size * 0.26)
+    )
     runs: list[StyledTextRun] = []
 
     current_chars: list[str] = []
@@ -145,6 +161,7 @@ def build_runs_from_chars(
         ctop = float(ch.get("top", 0.0))
         cbot = float(ch.get("bottom", ctop + avg_size))
         csize = float(ch.get("size", avg_size) or avg_size)
+        gap_x = (cx0 - prev_x1) if prev_x1 is not None else 0.0
 
         if (
             not single_line
@@ -155,8 +172,10 @@ def build_runs_from_chars(
         elif (
             prev_x1 is not None
             and txt != " "
-            and (cx0 - prev_x1) > max(1.6, modal_size * 0.22)
+            and gap_x > space_gap_thresh
             and (not current_chars or current_chars[-1] not in {" ", "\n"})
+            and not (txt in {",", ".", ";", ":", "!", "?", ")", "]"} and gap_x < modal_size * 0.42)
+            and not (current_chars and current_chars[-1] in {"(", "["} and gap_x < modal_size * 0.42)
         ):
             current_chars.append(" ")
 

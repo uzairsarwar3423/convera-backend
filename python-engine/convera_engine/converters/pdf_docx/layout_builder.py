@@ -266,10 +266,14 @@ def _build_flow_lines_from_chars(
         bucket_sorted = sorted(bucket, key=lambda c: float(c.get("x0", 0.0)))
         split_idx: int | None = None
         best_gap = 0.0
+        wide_gap_count = 0
+        wide_thresh = max(36.0, avail_w * 0.12)
         for ci in range(len(bucket_sorted) - 1):
             next_x0 = float(bucket_sorted[ci + 1].get("x0", 0.0))
             cur_x1 = float(bucket_sorted[ci].get("x1", 0.0))
             gap_x = next_x0 - cur_x1
+            if gap_x >= wide_thresh:
+                wide_gap_count += 1
             if gap_x > best_gap:
                 best_gap = gap_x
                 split_idx = ci + 1
@@ -277,8 +281,9 @@ def _build_flow_lines_from_chars(
         right_tab_pos_pt: float | None = None
         if (
             column_gutter_x is None
+            and wide_gap_count == 1
             and split_idx is not None
-            and best_gap >= max(42.0, avail_w * 0.14)
+            and best_gap >= max(42.0, avail_w * 0.16)
             and float(bucket_sorted[0].get("x0", 0.0)) <= area_left + avail_w * 0.45
         ):
             left_runs, lx0_l, _, avg_sz_l = build_runs_from_chars(
@@ -287,7 +292,13 @@ def _build_flow_lines_from_chars(
             right_runs, _, lx1_r, avg_sz_r = build_runs_from_chars(
                 bucket_sorted[split_idx:], underline_segments, hyperlink_boxes
             )
-            if left_runs and right_runs:
+            right_plain = "".join(r.text for r in right_runs).strip()
+            if (
+                left_runs
+                and right_runs
+                and len(right_plain) <= 48
+                and lx1_r >= area_left + avail_w * 0.58
+            ):
                 runs = (
                     left_runs
                     + [
@@ -509,7 +520,8 @@ def _group_lines_into_paragraphs(
             and avg_sz <= median_body_size * 0.86
         )
 
-        left_indent = max(0.0, min(72.0, first.x0 - area_left))
+        raw_indent = max(0.0, min(72.0, first.x0 - area_left))
+        left_indent = 0.0 if raw_indent < 6.0 else raw_indent
         raw_ratio = (normal_gap + avg_sz) / max(avg_sz * 1.15, 6.0)
         line_ratio = min(
             1.32,

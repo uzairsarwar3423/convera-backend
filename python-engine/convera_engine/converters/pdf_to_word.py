@@ -12,7 +12,12 @@ import docx
 import structlog
 
 from convera_engine.converters.common import derive_output_filename
+from convera_engine.converters.pdf_docx.inspector import inspect_pdf
 from convera_engine.converters.pdf_docx.layout_builder import build_docx_from_pdf
+from convera_engine.converters.pdf_docx.pdf2docx_engine import (
+    can_use_pdf2docx_for_document,
+    convert_with_pdf2docx,
+)
 from convera_engine.converters.pdf_docx.qa_repair import evaluate_and_repair_pdf_to_word
 from convera_engine.core.errors import PermanentJobError
 from convera_engine.core.registry import ConverterContext, ConverterResult
@@ -52,22 +57,43 @@ async def convert_pdf_to_word(ctx: ConverterContext) -> ConverterResult:
 
     await ctx.emit_progress("converting", "Inspecting layout...", 21)
     ocr_cache: dict[tuple[int, str], list[Any]] = {}
+    engine_pref = str(ctx.options.get("engine", "auto")).lower()
 
-    doc, metadata = await build_docx_from_pdf(
-        pdf_path=src_spec.local_path,
-        ctx=ctx,
-        ocr_mode=ocr_mode,
-        max_ocr_pages=MAX_OCR_PAGES,
-        ocr_cache=ocr_cache,
-    )
-
-    await ctx.emit_progress("converting", "Writing Word file...", 83)
     out_name = derive_output_filename(
         ctx.options.get("outputFilename"), src_spec.filename, "", ".docx"
     )
     out_path = ctx.sandbox.safe_output_path(out_name)
-    await asyncio.to_thread(doc.save, str(out_path))
-    await asyncio.to_thread(_verify_valid_docx_archive, out_path)
+
+    profile = await asyncio.to_thread(inspect_pdf, src_spec.local_path, ocr_mode=ocr_mode)
+    metadata: dict[str, Any] | None = None
+
+    if can_use_pdf2docx_for_document(profile, engine_preference=engine_pref):
+        try:
+            await ctx.emit_progress("converting", "Reconstructing document layout...", 45)
+            metadata = await convert_with_pdf2docx(src_spec.local_path, out_path, profile)
+            await asyncio.to_thread(_verify_valid_docx_archive, out_path)
+        except Exception as exc:
+            logger.warning(
+                "pdf2docx_fallback_to_native",
+                job_id=ctx.job_id,
+                error=str(exc),
+            )
+            out_path.unlink(missing_ok=True)
+            metadata = None
+
+    if metadata is None:
+        doc, metadata = await build_docx_from_pdf(
+            pdf_path=src_spec.local_path,
+            ctx=ctx,
+            ocr_mode=ocr_mode,
+            max_ocr_pages=MAX_OCR_PAGES,
+            ocr_cache=ocr_cache,
+        )
+        await ctx.emit_progress("converting", "Writing Word file...", 83)
+        await asyncio.to_thread(doc.save, str(out_path))
+        await asyncio.to_thread(_verify_valid_docx_archive, out_path)
+    else:
+        await ctx.emit_progress("converting", "Writing Word file...", 83)
 
     async def _rebuild(fallback_pages: set[int], compact: float) -> tuple[Path, dict[str, Any]]:
         rebuilt_doc, rebuilt_meta = await build_docx_from_pdf(

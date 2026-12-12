@@ -920,3 +920,100 @@ async def test_pdf_to_word_chromatic_diagram_uses_strategy_b_visual_fallback(
         assert qr["editabilityScore"] == pytest.approx(0.15, abs=0.05)
         assert qr["visualSimilarity"] >= 0.70
 
+
+def test_build_runs_from_chars_does_not_split_tracked_letters() -> None:
+    """Tracked characters with explicit PDF spaces must stay intact without extra spaces."""
+    from convera_engine.converters.pdf_docx.tables import build_runs_from_chars
+
+    word1 = "Quarterly"
+    word2 = "Report"
+    chars: list[dict[str, object]] = []
+    x = 50.0
+    # 12pt font with 2.9pt inter-letter tracking (above old 2.64pt threshold) + explicit space
+    for ch in word1:
+        chars.append(
+            {
+                "text": ch,
+                "x0": x,
+                "x1": x + 6.0,
+                "top": 100.0,
+                "bottom": 112.0,
+                "size": 12.0,
+                "fontname": "Helvetica",
+            }
+        )
+        x += 8.9
+    chars.append(
+        {
+            "text": " ",
+            "x0": x,
+            "x1": x + 3.5,
+            "top": 100.0,
+            "bottom": 112.0,
+            "size": 12.0,
+            "fontname": "Helvetica",
+        }
+    )
+    x += 4.0
+    for ch in word2:
+        chars.append(
+            {
+                "text": ch,
+                "x0": x,
+                "x1": x + 6.0,
+                "top": 100.0,
+                "bottom": 112.0,
+                "size": 12.0,
+                "fontname": "Helvetica",
+            }
+        )
+        x += 8.9
+
+    runs, _, _, _ = build_runs_from_chars(chars, [], [], single_line=True)
+    rendered = "".join(r.text for r in runs)
+    assert rendered == "Quarterly Report"
+
+
+async def test_pdf_to_word_multi_segment_line_does_not_scatter_words(tmp_path: Path) -> None:
+    """Three horizontally separated segments on a line must not emit spurious right-tab jumps."""
+    with JobSandbox(tmp_path, "job_p2w_3seg") as sb:
+        src_pdf = sb.safe_input_path("three_segments.pdf")
+        with pikepdf.Pdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(595, 842))
+            font = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica"),
+                )
+            )
+            page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
+            stream = (
+                b"BT /F1 11 Tf 50 740 Td (Section Alpha) Tj "
+                b"170 0 Td (Status Active) Tj "
+                b"170 0 Td (Region West) Tj ET\n"
+                b"BT /F1 11 Tf 50 700 Td (Normal body paragraph flows cleanly across the line.) Tj ET\n"
+            )
+            page.Contents = pdf.make_stream(stream)
+            pdf.save(src_pdf)
+
+        res = await convert_pdf_to_word(
+            _ctx(
+                sb,
+                "pdf-to-word",
+                [InputAssetSpec("f1", "three_segments.pdf", ".pdf", "u", local_path=src_pdf)],
+                options={"ocrMode": "off", "qaMode": "off", "engine": "native"},
+            )
+        )
+        validate_output_file(res.output_path, ".docx")
+        out_doc = docx.Document(str(res.output_path))
+        all_text = "\n".join(p.text for p in out_doc.paragraphs)
+        assert "Section Alpha" in all_text
+        assert "Status Active" in all_text
+        assert "Region West" in all_text
+        assert "Normal body paragraph flows cleanly across the line." in all_text
+        # 3-segment line must not be collapsed into a single-tab right-aligned jump
+        seg_paras = [p for p in out_doc.paragraphs if "Section Alpha" in p.text]
+        assert seg_paras and "\t" not in seg_paras[0].text
+
+
