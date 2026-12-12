@@ -41,6 +41,7 @@ describe('Convera API Phase 2–5 (e2e)', () => {
       setIdempotentJobId: async (d, k, j) => {
         idemp.set(`${d}:${k}`, j);
       },
+      getOutputFileBytes: async () => Buffer.from('%PDF-1.7-HOT-CACHE'),
     };
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -193,7 +194,18 @@ describe('Convera API Phase 2–5 (e2e)', () => {
       .expect(200);
 
     expect(dlRes.body.data.outputFilename).toBe('contract_compressed.pdf');
-    expect(dlRes.body.data.downloadUrl).toContain('https://signed.example/');
+    expect(dlRes.body.data.path).toContain(`/output-files/${jobId}`);
+    expect(dlRes.body.data.downloadUrl).toContain(`/api/v1/output-files/${jobId}`);
+
+    const streamRes = await request(app.getHttpServer())
+      .get(`/api/v1${dlRes.body.data.path}`)
+      .expect(200);
+    expect(streamRes.headers['content-disposition']).toContain('contract_compressed.pdf');
+    expect(streamRes.headers['accept-ranges']).toBe('bytes');
+    expect(streamRes.headers['content-length']).toBe(
+      String(Buffer.byteLength('%PDF-1.7-HOT-CACHE')),
+    );
+    expect(Buffer.from(streamRes.body).toString('utf8')).toBe('%PDF-1.7-HOT-CACHE');
   });
 
   it('enforces rate limit 429 on /api/v1/devices/register', async () => {

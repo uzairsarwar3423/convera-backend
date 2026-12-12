@@ -299,11 +299,13 @@ describe.skipIf(!CROSS_RUNTIME)('Cross-Runtime NestJS <-> Redis <-> Python Worke
       .set('X-Device-Signature', dlSig)
       .expect(200);
 
-    const downloadUrl = String(dlRes.body.data.downloadUrl);
-    const keyPart = decodeURIComponent(downloadUrl.split('/files/')[1]);
-    const encryptedBytes = blobStore.get(keyPart);
-    expect(encryptedBytes).toBeDefined();
-    expect(encryptedBytes!.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    const streamPath = `/api/v1${String(dlRes.body.data.path)}`;
+    const fileRes = await request(app.getHttpServer()).get(streamPath).expect(200);
+    const encryptedBytes = Buffer.isBuffer(fileRes.body)
+      ? fileRes.body
+      : Buffer.from(fileRes.text);
+    expect(encryptedBytes.length).toBeGreaterThan(0);
+    expect(encryptedBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
 
     const unlockedPages = execFileSync(
       'docker',
