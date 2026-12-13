@@ -1018,3 +1018,68 @@ async def test_pdf_to_word_multi_segment_line_does_not_scatter_words(tmp_path: P
         assert seg_paras and "\t" not in seg_paras[0].text
 
 
+async def test_pdf_to_word_book_cover_image_plus_digital_prose_uses_pdf2docx(
+    tmp_path: Path,
+) -> None:
+    """A full-page cover image on page 1 must stay intact and not block pdf2docx."""
+    with JobSandbox(tmp_path, "job_p2w_book_cover") as sb:
+        cover_img = Image.new("RGB", (595, 842), color=(24, 34, 58))
+        d = ImageDraw.Draw(cover_img)
+        d.rectangle((70, 140, 525, 700), outline=(230, 195, 110), width=6)
+        buf = io.BytesIO()
+        cover_img.save(buf, format="JPEG", quality=90)
+        cover_pdf_bytes = img2pdf.convert(buf.getvalue())
+
+        book_pdf = sb.safe_input_path("book_with_cover.pdf")
+        with pikepdf.Pdf.open(io.BytesIO(cover_pdf_bytes)) as cover_src, pikepdf.Pdf.new() as out:
+            out.pages.append(cover_src.pages[0])
+            font_bold = out.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica-Bold"),
+                )
+            )
+            font_reg = out.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica"),
+                )
+            )
+            for p_idx in range(2):
+                page = out.add_blank_page(page_size=(595, 842))
+                page.Resources = pikepdf.Dictionary(
+                    Font=pikepdf.Dictionary(F1=font_bold, F2=font_reg)
+                )
+                stream = (
+                    f"BT /F1 18 Tf 180 740 Td (CHAPTER {p_idx + 1}) Tj ET\n"
+                    "BT /F2 11 Tf 72 680 Td "
+                    "(Solitude is not emptiness; it is the quiet room where clarity returns.) "
+                    "Tj ET\n"
+                ).encode("ascii")
+                page.Contents = out.make_stream(stream)
+            out.save(book_pdf)
+
+        res = await convert_pdf_to_word(
+            _ctx(
+                sb,
+                "pdf-to-word",
+                [InputAssetSpec("f1", "book_with_cover.pdf", ".pdf", "u", local_path=book_pdf)],
+                options={"ocrMode": "auto", "qaMode": "off"},
+            )
+        )
+        validate_output_file(res.output_path, ".docx")
+        assert res.metadata.get("engine") == "pdf2docx"
+        assert res.metadata.get("ocrPagesUsed") == 0
+        assert res.metadata.get("pageKinds", {}).get("0") == "digital_image_page"
+        assert res.metadata.get("imagesCount", 0) >= 1
+
+        out_doc = docx.Document(str(res.output_path))
+        joined = "\n".join(p.text for p in out_doc.paragraphs)
+        assert "CHAPTER 1" in joined
+        assert "CHAPTER 2" in joined
+        assert "Solitude is not emptiness" in joined
+
+
+

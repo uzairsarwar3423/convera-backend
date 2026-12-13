@@ -25,7 +25,7 @@ from convera_engine.converters.pdf_docx.styling import sanitize_xml_text
 
 logger = structlog.get_logger(__name__)
 
-_DIGITAL_KINDS = frozenset({"digital_flow", "digital_table_heavy"})
+_DIGITAL_KINDS = frozenset({"digital_flow", "digital_table_heavy", "digital_image_page"})
 _WIDE_SPACE_RE = re.compile(r" {8,}")
 
 
@@ -246,13 +246,31 @@ def _postprocess_pdf2docx_file(
                 for para in cell.paragraphs:
                     _normalize_superscripts_and_sanitize_para(para)
 
-    # Ensure page count / section hygiene
-    for sec in doc.sections:
-        # Clamp tiny negative margins that LibreOffice dislikes
-        if sec.top_margin is not None and sec.top_margin.pt < 12.0:
-            sec.top_margin = Pt(18.0)
-        if sec.bottom_margin is not None and sec.bottom_margin.pt < 12.0:
-            sec.bottom_margin = Pt(18.0)
+    # Ensure page count / section hygiene without inflating 0pt full-bleed cover margins.
+    for sec_idx, sec in enumerate(doc.sections):
+        if sec.top_margin is not None and sec.top_margin.pt < 0.0:
+            sec.top_margin = Pt(0.0)
+        if sec.bottom_margin is not None and sec.bottom_margin.pt < 0.0:
+            sec.bottom_margin = Pt(0.0)
+
+        is_cover_section = (
+            sec_idx < len(pages) and pages[sec_idx].page_kind == "digital_image_page"
+        )
+        if is_cover_section and sec.page_height is not None:
+            top_emu = int(sec.top_margin) if sec.top_margin is not None else 0
+            bot_emu = int(sec.bottom_margin) if sec.bottom_margin is not None else 0
+            avail_h = max(int(sec.page_height) - top_emu - bot_emu - 12700, 914400)
+            for extent in doc.element.body.iter(qn("wp:extent")):
+                try:
+                    cx = int(extent.get("cx") or 0)
+                    cy = int(extent.get("cy") or 0)
+                except ValueError:
+                    continue
+                if cy > avail_h and cx > 0:
+                    scale = avail_h / cy
+                    extent.set("cx", str(max(1, int(cx * scale))))
+                    extent.set("cy", str(avail_h))
+                break
 
     doc.save(str(docx_path))
     media_count = _composite_transparent_media_onto_white(docx_path)

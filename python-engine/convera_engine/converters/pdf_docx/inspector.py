@@ -382,5 +382,44 @@ def inspect_pdf_document(
             )
         )
 
+    # Reclassify front/back cover artwork pages in predominantly digital multi-page
+    # documents (e.g. e-books, reports) so they stay intact as embedded cover images
+    # rather than forcing the entire document off pdf2docx into OCR.
+    if ocr_mode != "force" and len(profiles) >= 2:
+        digital_count = sum(1 for p in profiles if p.classification == "digital")
+        if digital_count >= 1 and (digital_count / len(profiles)) >= 0.60:
+            cover_indices = {0}
+            if len(profiles) >= 3:
+                cover_indices.add(len(profiles) - 1)
+            for idx in cover_indices:
+                prof = profiles[idx]
+                if (
+                    prof.page_kind == "scanned_text"
+                    and prof.char_count < 20
+                    and prof.image_coverage_ratio >= 0.45
+                ):
+                    profiles[idx] = PageProfile(
+                        page_index=prof.page_index,
+                        width_pt=prof.width_pt,
+                        height_pt=prof.height_pt,
+                        rotation=prof.rotation,
+                        is_landscape=prof.is_landscape,
+                        classification="digital",
+                        page_kind="digital_image_page",
+                        char_count=prof.char_count,
+                        word_count=prof.word_count,
+                        image_coverage_ratio=prof.image_coverage_ratio,
+                        uncovered_image_bboxes=prof.uncovered_image_bboxes,
+                        margin_left=prof.margin_left,
+                        margin_right=prof.margin_right,
+                        margin_top=prof.margin_top,
+                        margin_bottom=prof.margin_bottom,
+                        column_count=prof.column_count,
+                        column_gutter_x=prof.column_gutter_x,
+                        has_horizontal_rules=prof.has_horizontal_rules,
+                        is_fixed_slide=prof.is_fixed_slide,
+                        modal_font_size_pt=prof.modal_font_size_pt,
+                    )
+
     header_footer = _detect_repeated_headers_footers(line_samples)
     return profiles, header_footer

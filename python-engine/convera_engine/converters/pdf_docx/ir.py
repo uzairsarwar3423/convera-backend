@@ -8,6 +8,7 @@ from typing import Literal
 PageKind = Literal[
     "digital_flow",
     "digital_fixed_slide",
+    "digital_image_page",
     "table_heavy",
     "multi_column",
     "diagram_graphic",
