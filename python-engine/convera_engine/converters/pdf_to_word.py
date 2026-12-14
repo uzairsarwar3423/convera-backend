@@ -9,14 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import docx
-import pdfplumber
 import structlog
 
 from convera_engine.converters.common import derive_output_filename
 from convera_engine.converters.pdf_docx.inspector import (
     DocumentHeaderFooterSummary,
     PageProfile,
-    inspect_pdf_document,
+    inspect_pdf_path,
 )
 from convera_engine.converters.pdf_docx.layout_builder import build_docx_from_pdf
 from convera_engine.converters.pdf_docx.pdf2docx_engine import (
@@ -48,8 +47,7 @@ def _verify_valid_docx_archive(path: Path) -> None:
 def _inspect_document(
     pdf_path: Path, ocr_mode: str
 ) -> tuple[list[PageProfile], DocumentHeaderFooterSummary]:
-    with pdfplumber.open(str(pdf_path)) as pdf:
-        return inspect_pdf_document(pdf, ocr_mode=ocr_mode)
+    return inspect_pdf_path(pdf_path, ocr_mode=ocr_mode)
 
 
 async def convert_pdf_to_word(ctx: ConverterContext) -> ConverterResult:

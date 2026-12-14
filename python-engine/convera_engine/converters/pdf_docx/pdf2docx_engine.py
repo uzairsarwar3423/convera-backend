@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import io
 import os
 import re
@@ -13,6 +14,9 @@ from typing import Any
 import docx
 import structlog
 from docx.enum.text import WD_TAB_ALIGNMENT
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt
 from PIL import Image
@@ -57,6 +61,10 @@ def can_use_pdf2docx_for_document(
     if not pages:
         return False
     if any(p.page_kind not in _DIGITAL_KINDS for p in pages):
+        return False
+    # Extremely dense multi-page table documents (>4500 chars/page across >=15 pages)
+    # can stall pdf2docx's O(N^2) layout analyzer; route them to the fast native builder.
+    if len(pages) >= 15 and (sum(p.char_count for p in pages) / len(pages)) > 4500:
         return False
     return is_pdf2docx_available()
 
@@ -293,29 +301,112 @@ def _postprocess_pdf2docx_file(
     }
 
 
+_CHUNK_PAGE_LIMIT = 10
+
+
+def _merge_docx_chunks(chunk_paths: list[Path], out_path: Path) -> None:
+    """Merge sequentially converted pdf2docx chunk documents without relationship collisions."""
+    base_doc = docx.Document(str(chunk_paths[0]))
+    base_body = base_doc.element.body
+    base_sect = base_body.find(qn("w:sectPr"))
+
+    rel_attrs = (qn("r:id"), qn("r:embed"), qn("r:link"))
+
+    for chunk_idx, chunk_path in enumerate(chunk_paths[1:], start=1):
+        sub_doc = docx.Document(str(chunk_path))
+        rid_map: dict[str, str] = {}
+        for old_rid, rel in sub_doc.part.rels.items():
+            if rel.is_external:
+                rid_map[old_rid] = base_doc.part.relate_to(
+                    rel.target_ref, rel.reltype, is_external=True
+                )
+            elif "image" in rel.reltype or "media" in rel.target_part.partname:
+                src_part = rel.target_part
+                ext = Path(str(src_part.partname)).suffix or ".png"
+                unique_name = PackURI(f"/word/media/c{chunk_idx}_{old_rid}{ext}")
+                new_part = Part(
+                    unique_name,
+                    src_part.content_type,
+                    src_part.blob,
+                    base_doc.part.package,
+                )
+                rid_map[old_rid] = base_doc.part.relate_to(new_part, rel.reltype)
+
+        # Insert page break before appending next chunk's pages
+        pb_p = OxmlElement("w:p")
+        pb_r = OxmlElement("w:r")
+        pb_br = OxmlElement("w:br")
+        pb_br.set(qn("w:type"), "page")
+        pb_r.append(pb_br)
+        pb_p.append(pb_r)
+        if base_sect is not None:
+            base_sect.addprevious(pb_p)
+        else:
+            base_body.append(pb_p)
+
+        for child in sub_doc.element.body:
+            if child.tag == qn("w:sectPr"):
+                continue
+            cloned = copy.deepcopy(child)
+            if rid_map:
+                for node in cloned.iter():
+                    for attr in rel_attrs:
+                        val = node.get(attr)
+                        if val and val in rid_map:
+                            node.set(attr, rid_map[val])
+            if base_sect is not None:
+                base_sect.addprevious(cloned)
+            else:
+                base_body.append(cloned)
+
+    base_doc.save(str(out_path))
+
+
 def _convert_sync_pdf2docx(
     pdf_path: Path,
     docx_path: Path,
     pages: list[PageProfile],
     hf_summary: DocumentHeaderFooterSummary,
 ) -> dict[str, Any]:
-    """Run pdf2docx synchronously in a worker thread with bounded CPU threads."""
+    """Run pdf2docx synchronously in a worker thread, chunking large docs to prevent stalls."""
     from pdf2docx import Converter
 
     cpu_count = os.cpu_count() or 2
-    # Keep multi-processing off inside worker subprocesses to avoid fork/memory spikes;
-    # pdf2docx is already very fast in single-process C/MuPDF mode.
-    cv = Converter(str(pdf_path))
-    try:
-        cv.convert(
-            str(docx_path),
-            start=0,
-            end=None,
-            multi_processing=False,
-            cpu_count=min(2, cpu_count),
-        )
-    finally:
-        cv.close()
+    total_pages = len(pages)
+
+    if total_pages <= 12:
+        cv = Converter(str(pdf_path))
+        try:
+            cv.convert(
+                str(docx_path),
+                start=0,
+                end=None,
+                multi_processing=False,
+                cpu_count=min(2, cpu_count),
+            )
+        finally:
+            cv.close()
+    else:
+        chunk_paths: list[Path] = []
+        try:
+            for start in range(0, total_pages, _CHUNK_PAGE_LIMIT):
+                end = min(total_pages, start + _CHUNK_PAGE_LIMIT)
+                chunk_out = docx_path.with_name(f"{docx_path.stem}.chunk_{start}_{end}.docx")
+                cv = Converter(str(pdf_path))
+                try:
+                    cv.convert(
+                        str(chunk_out),
+                        pages=list(range(start, end)),
+                        multi_processing=False,
+                        cpu_count=min(2, cpu_count),
+                    )
+                finally:
+                    cv.close()
+                chunk_paths.append(chunk_out)
+            _merge_docx_chunks(chunk_paths, docx_path)
+        finally:
+            for cp in chunk_paths:
+                cp.unlink(missing_ok=True)
 
     return _postprocess_pdf2docx_file(docx_path, pages, hf_summary)
 

@@ -330,6 +330,14 @@ async def evaluate_and_repair_pdf_to_word(
     if qa_mode == "off":
         return (docx_path, build_metadata, None)
 
+    orig_pages = int(build_metadata.get("pageCount") or build_metadata.get("pages") or 0)
+    if (
+        qa_mode == "auto"
+        and build_metadata.get("engine") == "pdf2docx"
+        and orig_pages > 25
+    ):
+        return (docx_path, build_metadata, None)
+
     await ctx.emit_progress("finalizing", "Validating layout and pagination quality...", 86)
     rendered_pdf = await render_docx_to_pdf_for_qa(
         docx_path, ctx.sandbox.scratch_dir, tag="pass0", timeout_seconds=75

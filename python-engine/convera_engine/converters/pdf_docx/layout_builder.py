@@ -1029,7 +1029,8 @@ async def build_docx_from_pdf(
                 await ctx.check_cancelled()
                 page_kinds[idx] = profile.page_kind
                 use_visual_fallback = (
-                    profile.page_kind == "diagram_graphic" or idx in forced_fallback
+                    profile.page_kind in {"diagram_graphic", "digital_image_page"}
+                    or idx in forced_fallback
                 )
                 strategies_used.add(profile.classification)
                 page_start_pct = 26 + int((idx / max(total_pages, 1)) * 52)
@@ -1157,8 +1158,9 @@ async def build_docx_from_pdf(
                     if ocr_cache is not None and cache_key in ocr_cache:
                         ocr_lines = ocr_cache[cache_key]
                     else:
+                        ocr_dpi = 175 if total_pages >= 4 else 220
                         ocr_lines, _, _ = await asyncio.to_thread(
-                            ocr_pdf_page_with_geometry, pdf_path, idx, dpi=220
+                            ocr_pdf_page_with_geometry, pdf_path, idx, dpi=ocr_dpi
                         )
                         if ocr_cache is not None:
                             ocr_cache[cache_key] = ocr_lines
